@@ -1,36 +1,38 @@
 # ICLR2026-Content-Aware Mamba for Learned Image Compression
 
 
-
-## News
-
-🔥 Our paper "Adaptive Learned Image Compression with Graph Neural Networks" has been accepted to CVPR 2026. Code and checkpoints will be released later.
-
-
+<a href="./assets/logo.png"><img src="./assets/readme/logo.webp" alt="CMIC" width="100%"></a>
 
 ## Introduction
 
-This repository is the offical [Pytorch](https://pytorch.org/) implementation of [Content-Aware Mamba for Learned Image Compression (ICLR2026)](https://openreview.net/forum?id=WwDNiisZQm). 
+This repository is the offical [Pytorch](https://pytorch.org/) implementation of [Content-Aware Mamba for Learned Image Compression (ICLR2026)](https://openreview.net/pdf?id=WwDNiisZQm). 
 
 **Abstract:**
 Recent learned image compression (LIC) leverages Mamba-style state-space models (SSMs) for global receptive fields with linear complexity. However, the standard Mamba adopts content-agnostic, predefined raster (or multi-directional) scans under strict causality. This rigidity hinders its ability to effectively eliminate redundancy between tokens that are content-correlated but spatially distant. We introduce Content-Aware Mamba (CAM), an SSM that dynamically adapts its processing to the image content. Specifically, CAM overcomes prior limitations with two novel mechanisms. First, it replaces the rigid scan with a content-adaptive token permutation strategy to prioritize interactions between content-similar tokens regardless of their location. Second, it overcomes the sequential dependency by injecting sample-specific global priors into the state-space model, which effectively mitigates the strict causality without multi-directional scans. These innovations enable CAM to better capture global redundancy while preserving computational efficiency. Our Content-Aware Mamba-based LIC model (CMIC) achieves state-of-the-art rate-distortion performance, surpassing VTM-21.0 by 15.91%, 21.34%, and 17.58% in BD-rate on the Kodak, Tecnick, and CLIC datasets, respectively.
 
 
-
+## Environment
+```
+python -m pip install causal-conv1d --no-build-isolation
+python -m pip install mamba-ssm --no-build-isolation
+```
 
 ## Architectures
 
 The overall framework of CMIC.
 
-<img src="./assets/overview.png"  style="zoom: 33%;" />
+<a href="./assets/overview.png"><img src="./assets/readme/overview.webp" alt="CMIC compression and reconstruction framework" width="100%"></a>
 
 ## RD Results
 
-RD curves on Kodak.
+<!-- RD curves on Kodak.
 
-<img src="./assets/compare_kodak_psnr.png"  style="zoom: 33%;" />
+<img src="./assets/compare_kodak_psnr.png"  style="zoom: 33%;" /> -->
 
 
+Quantitative comparisons.
+
+<a href="./assets/all_comparisons.png"><img src="./assets/readme/all_comparisons.webp" alt="CMIC quantitative comparisons on Kodak, Tecnick and CLIC" width="100%"></a>
 
 ## Testing
 
@@ -73,7 +75,18 @@ psnr = [38.10, 36.17, 34.37, 32.58, 30.91, 30.09, 29.18]
 ```
 
 
+### CLIC,PSNR
+```
+cmic_bpp = [0.6075, 0.4244, 0.2976, 0.2032, 0.1346, 0.1071, 0.0819]
+cmic_psnr = [38.8409, 37.2129, 35.7078, 34.1995, 32.7262, 31.9787, 31.1331]
+```
 
+
+### Tecnick,PSNR
+```
+cmic_bpp = [0.5562, 0.3923, 0.2804, 0.1970, 0.1367, 0.1125, 0.0895]
+cmic_psnr = [38.8640, 37.3359, 35.9004, 34.4364, 32.9854, 32.2373, 31.3769]
+```
 
 
 ## Acknowledgement
@@ -85,16 +98,6 @@ This implementation builds upon several excellent projects:
 - [MambaIRv2](https://github.com/csguoh/MambaIR)
 - [CompressAI](https://github.com/InterDigitalInc/CompressAI)
 - [Neosr](https://github.com/neosr-project/neosr/tree/31c7022620c682cf0961c8634d60787179145c5b)
-
-
-
-## Related Publications
-
-* **Knowledge Distillation for Learned Image Compression**  
-  ***Yunuo Chen***, Zezheng Lyu, Bing He, Ning Cao, Gang Chen, Guo Lu, Wenjun Zhang  
-  *ICCV 2025* | [📄 Paper](https://openaccess.thecvf.com/content/ICCV2025/papers/Chen_Knowledge_Distillation_for_Learned_Image_Compression_ICCV_2025_paper.pdf)
-
-
 
 ## Contact
 
