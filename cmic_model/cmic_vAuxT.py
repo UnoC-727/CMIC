@@ -1,43 +1,43 @@
-
 from __future__ import annotations
 
 from typing import cast
 
-import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch import Tensor
-from compressai.models.sensetime import Elic2022Official, ResidualBottleneckBlock
 
-# -----------------------------------------------------------------------------
-# -----------------------------------------------------------------------------
 from compressai.entropy_models import EntropyBottleneck
 from compressai.latent_codecs import (
     ChannelGroupsLatentCodec,
-    GaussianConditionalLatentCodec,
     HyperLatentCodec,
     HyperpriorLatentCodec,
 )
 from compressai.layers import sequential_channel_ramp, subpel_conv3x3
+from compressai.models.sensetime import Elic2022Official
 from compressai.models.utils import conv, deconv
-
-# -----------------------------------------------------------------------------
-# -----------------------------------------------------------------------------
 
 from .layers import (
     FixedCheckerboardLatentCodec,
     GatedTransformCNN,
     Param_Gated,
     Param_Agg_Block_double,
-    OLP, WLS, iWLS
-
+    OLP,
+    WLS,
+    iWLS,
 )
+from .cmic_utils import CMIC_stage
+from .entropy import CMICGaussianCodec
 
 
+def _stage(dim):
+    return CMIC_stage(
+        dim=dim, d_state=8, depth=2, num_heads=8, window_size=8,
+        inner_rank=32, cluster_num=64, convffn_kernel_size=3, mlp_ratio=3,
+    )
 
-# -----------------------------------------------------------------------------
-# -----------------------------------------------------------------------------
-from .cmic_utils import CMIC_stage  
+
+def _cnn(dim):
+    return nn.Sequential(*(GatedTransformCNN(dim, dim, expansion_factor=3) for _ in range(3)))
+
 
 class Analysis_cmic(nn.Module):
     """Analysis transform g_a with AuxT fusion at multiple scales."""
@@ -55,33 +55,9 @@ class Analysis_cmic(nn.Module):
         )
 
         # Main branch
-        self.g1 = nn.Sequential(
-            GatedTransformCNN(embed_dim0, embed_dim0, expansion_factor=3),
-            GatedTransformCNN(embed_dim0, embed_dim0, expansion_factor=3),
-            GatedTransformCNN(embed_dim0, embed_dim0, expansion_factor=3),
-        )
-        self.g2 = CMIC_stage(
-            dim=embed_dim1,
-            d_state=8,
-            depth=2,
-            num_heads=8,
-            window_size=8,
-            inner_rank=32,
-            cluster_num=64,
-            convffn_kernel_size=3,
-            mlp_ratio=3,
-        )
-        self.g3 = CMIC_stage(
-            dim=embed_dim2,
-            d_state=8,
-            depth=2,
-            num_heads=8,
-            window_size=8,
-            inner_rank=32,
-            cluster_num=64,
-            convffn_kernel_size=3,
-            mlp_ratio=3,
-        )
+        self.g1 = _cnn(embed_dim0)
+        self.g2 = _stage(embed_dim1)
+        self.g3 = _stage(embed_dim2)
 
         # Downsampling
         self.down0 = nn.Conv2d(3, embed_dim0, 3, stride=2, padding=1)
@@ -98,14 +74,12 @@ class Analysis_cmic(nn.Module):
         x = x + aux_x
 
         x = self.down1(x)
-        _, _, h, w = x.shape
-        x = self.g2(x, (h, w), draw)
+        x = self.g2(x, x.shape[-2:], draw)
         aux_x = self.AuxT_enc[1](aux_x)
         x = x + aux_x
 
         x = self.down2(x)
-        _, _, h, w = x.shape
-        x = self.g3(x, (h, w), draw)
+        x = self.g3(x, x.shape[-2:], draw)
         aux_x = self.AuxT_enc[2](aux_x)
         x = x + aux_x
 
@@ -113,6 +87,7 @@ class Analysis_cmic(nn.Module):
         aux_x = self.AuxT_enc[3](aux_x)
         x = x + aux_x
         return x
+
 
 class Synthesis_cmic(nn.Module):
     """Synthesis transform g_s with AuxT fusion at multiple scales."""
@@ -129,33 +104,9 @@ class Synthesis_cmic(nn.Module):
             iWLS(embed_dim1, 3),
         )
 
-        self.g1 = CMIC_stage(
-            dim=embed_dim3,
-            d_state=8,
-            depth=2,
-            num_heads=8,
-            window_size=8,
-            inner_rank=32,
-            cluster_num=64,
-            convffn_kernel_size=3,
-            mlp_ratio=3,
-        )
-        self.g2 = CMIC_stage(
-            dim=embed_dim2,
-            d_state=8,
-            depth=2,
-            num_heads=8,
-            window_size=8,
-            inner_rank=32,
-            cluster_num=64,
-            convffn_kernel_size=3,
-            mlp_ratio=3,
-        )
-        self.g3 = nn.Sequential(
-            GatedTransformCNN(embed_dim1, embed_dim1, expansion_factor=3),
-            GatedTransformCNN(embed_dim1, embed_dim1, expansion_factor=3),
-            GatedTransformCNN(embed_dim1, embed_dim1, expansion_factor=3),
-        )
+        self.g1 = _stage(embed_dim3)
+        self.g2 = _stage(embed_dim2)
+        self.g3 = _cnn(embed_dim1)
 
         # Upsampling
         self.up0 = deconv(M, embed_dim3, kernel_size=3)
@@ -167,14 +118,12 @@ class Synthesis_cmic(nn.Module):
         aux_x = x
 
         x = self.up0(x)
-        _, _, h, w = x.shape
-        x = self.g1(x, (h, w))
+        x = self.g1(x, x.shape[-2:])
         aux_x = self.AuxT_dec[0](aux_x)
         x = x + aux_x
 
         x = self.up1(x)
-        _, _, h, w = x.shape
-        x = self.g2(x, (h, w))
+        x = self.g2(x, x.shape[-2:])
         aux_x = self.AuxT_dec[1](aux_x)
         x = x + aux_x
 
@@ -189,11 +138,9 @@ class Synthesis_cmic(nn.Module):
         return x
 
 
-# -----------------------------------------------------------------------------
-# -----------------------------------------------------------------------------
 class CMIC_AuxT(Elic2022Official):
     def __init__(self, N: int = 192, M: int = 320, groups=None, **kwargs):
-        super().__init__(**kwargs)
+        super().__init__(N=N, M=M, groups=groups, **kwargs)
 
         self.g_a = Analysis_cmic(N, M)
         self.g_s = Synthesis_cmic(N, M)
@@ -246,7 +193,7 @@ class CMIC_AuxT(Elic2022Official):
 
         param_aggregation = [
             sequential_channel_ramp(
-                self.groups[k] * 2 + (k > 0) * self.groups[k] * 2 + N * 2,
+                (4 if k else 2) * self.groups[k] + 2 * N,
                 self.groups[k] * 2,
                 min_ch=N * 2,
                 num_layers=3,
@@ -261,7 +208,7 @@ class CMIC_AuxT(Elic2022Official):
 
         scctx_latent_codec = {
             f"y{k}": FixedCheckerboardLatentCodec(
-                latent_codec={"y": GaussianConditionalLatentCodec(quantizer="ste")},
+                latent_codec={"y": CMICGaussianCodec()},
                 context_prediction=spatial_context[k],
                 entropy_parameters=param_aggregation[k],
             )
@@ -283,7 +230,6 @@ class CMIC_AuxT(Elic2022Official):
                 ),
             },
         )
-
 
     def ortho_loss(self) -> Tensor:
         loss = sum(m.loss() for m in self.modules() if isinstance(m, OLP))

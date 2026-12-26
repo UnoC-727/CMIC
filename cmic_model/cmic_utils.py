@@ -9,10 +9,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from einops import rearrange, repeat
 
-from basicsr.archs.arch_util import to_2tuple, trunc_normal_
-from mamba_ssm.ops.selective_scan_interface import selective_scan_fn
-
-from tqdm import tqdm 
+from torch.nn.init import trunc_normal_
+from torch.nn.modules.utils import _pair as to_2tuple
 
 
 # -----------------------------------------------------------------------------
@@ -102,11 +100,8 @@ def center_iter(x: torch.Tensor, means: torch.Tensor, buckets: Optional[torch.Te
 def index_reverse(index: torch.Tensor) -> torch.Tensor:
     """Compute inverse permutation for each batch row.
     """
-    index_r = torch.zeros_like(index)
-    ind = torch.arange(0, index.shape[-1], device=index.device)
-    for i in range(index.shape[0]):
-        index_r[i, index[i, :]] = ind
-    return index_r
+    positions = torch.arange(index.size(-1), device=index.device, dtype=index.dtype)
+    return torch.empty_like(index).scatter_(1, index, positions.expand_as(index))
 
 
 def apply_permute(x: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
@@ -120,7 +115,6 @@ def apply_permute(x: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
     index = index.expand(x.shape)
 
     return torch.gather(x, dim=dim - 1, index=index)
-
 
 
 class GatedCNNFFN(nn.Module):
@@ -144,13 +138,11 @@ class GatedCNNFFN(nn.Module):
         h, w = x_size
         x = x.transpose(1, 2).view(x.shape[0], self.hidden_features, h, w).contiguous()
         x1, x2 = self.conv(self.project_in(x)).chunk(2, dim=1)
-        x = self.project_out(F.gelu(x1) * x2)
+        gate = F.gelu(x1)
+        x = self.project_out(gate * x2 if torch.is_grad_enabled() else gate.mul_(x2))
         return x.flatten(2).transpose(1, 2).contiguous()
 
 
-
-# -----------------------------------------------------------------------------
-# -----------------------------------------------------------------------------
 def window_partition(x: torch.Tensor, window_size: int) -> torch.Tensor:
     """x: (B, H, W, C) -> windows: (num_windows*B, ws, ws, C)"""
     b, h, w, c = x.shape
@@ -205,8 +197,6 @@ class WindowAttention(nn.Module):
         return f"dim={self.dim}, window_size={self.window_size}, num_heads={self.num_heads}, qkv_bias={self.qkv_bias}"
 
 
-# -----------------------------------------------------------------------------
-# -----------------------------------------------------------------------------
 class TokenPermutation:
     def __init__(self, stable: bool = True):
         self.stable = stable
@@ -317,48 +307,57 @@ class CAM(nn.Module):
         self.register_buffer("initted", torch.tensor(False))
 
         self.cal_embedding = nn.Linear(dim, d_state)
+        # Avoid a host synchronization per scan once a checkpoint is initialized.
+        self._centroids_ready = False
 
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._centroids_ready = False
+        return super()._load_from_state_dict(*args, **kwargs)
 
     def forward(
         self,
         x: torch.Tensor,                       # (B, N, C)
         x_size: Tuple[int, int],               # (H, W)
-
     ) -> torch.Tensor:
-        B, N, C = x.shape
+        B, _, C = x.shape
         H, W = x_size
 
-        # -------- Prompting: centroid update + hard assignment --------
-        x2d = x.permute(0, 2, 1).reshape(B, C, H, W).contiguous()
-        x_tokens = x2d.view(B, C, -1).permute(0, 2, 1).contiguous()  # (B, N, C)
+        x_tokens = x.contiguous()
+        if not self.training and self._centroids_ready:
+            x_means = self.means.detach()
+        else:
+            x_means, initialized = self.prompting.update_centroids(
+                x_tokens, self.means, self.initted, self.training
+            )
+            if not self.training:
+                self._centroids_ready = bool(initialized.item())
 
-        x_means, _ = self.prompting.update_centroids(
-            x=x_tokens,
-            means=self.means,
-            initted=self.initted,
-            training=self.training,
-        )
-        cluster_idx = self.prompting.hard_assign(x_tokens, x_means)  # (B, N)
-        cls_policy = F.one_hot(cluster_idx, num_classes=self.cluster_num).float()  # (B, N, K)
+        cluster_idx = self.prompting.hard_assign(x_tokens, x_means)
+        full_embedding = self.cal_embedding(x_means)
+        # A hard assignment selects exactly one embedding. Keep the original
+        # matmul for reduced precision modes with different rounding behavior.
+        if self.training or torch.is_autocast_enabled() or (
+            x.is_cuda and torch.backends.cuda.matmul.allow_tf32
+        ):
+            policy = F.one_hot(cluster_idx, num_classes=self.cluster_num).float()
+            prompt = torch.matmul(policy, full_embedding)
+        else:
+            prompt = F.embedding(cluster_idx, full_embedding)
 
-
-        full_embedding = self.cal_embedding(x_means)      # (K, d_state)
-        prompt = torch.matmul(cls_policy, full_embedding) # (B, N, d_state)
-        
-        # -------- Permutation--------
+        # Preserve stable token order inside each cluster.
         sort_idx, inv_idx = self.permutation.sort_indices(cluster_idx)
 
-        # -------- Mamba scan--------
+        # Only the features are permuted, matching the released model.
         x_m = x_tokens.permute(0, 2, 1).reshape(B, C, H, W).contiguous()
         x_m = self.in_proj(x_m)
         x_m = x_m * torch.sigmoid(self.CPE(x_m))
         cc = x_m.shape[1]
         x_m = x_m.view(B, cc, -1).permute(0, 2, 1).contiguous()  # (B, N, hidden)
 
-        semantic_x = apply_permute(x_m, sort_idx)  
+        semantic_x = apply_permute(x_m, sort_idx)
         y = self.selectiveScan(semantic_x, prompt)
         y = self.out_proj(self.out_norm(y))
-        x_out = apply_permute(y, inv_idx)        
+        x_out = apply_permute(y, inv_idx)
         return x_out
 
 class Selective_Scan(nn.Module):
@@ -410,7 +409,6 @@ class Selective_Scan(nn.Module):
 
         self.A_logs = self.A_log_init(self.d_state, self.d_inner, copies=1, merge=True)
         self.Ds = self.D_init(self.d_inner, copies=1, merge=True)
-        self.selective_scan = selective_scan_fn
 
     @staticmethod
     def dt_init(
@@ -439,7 +437,7 @@ class Selective_Scan(nn.Module):
         inv_dt = dt + torch.log(-torch.expm1(-dt))
         with torch.no_grad():
             dt_proj.bias.copy_(inv_dt)
-        dt_proj.bias._no_reinit = True  
+        dt_proj.bias._no_reinit = True
         return dt_proj
 
     @staticmethod
@@ -451,7 +449,7 @@ class Selective_Scan(nn.Module):
             if merge:
                 A_log = A_log.flatten(0, 1)
         A_log = nn.Parameter(A_log)
-        A_log._no_weight_decay = True  
+        A_log._no_weight_decay = True
         return A_log
 
     @staticmethod
@@ -462,7 +460,7 @@ class Selective_Scan(nn.Module):
             if merge:
                 D = D.flatten(0, 1)
         D = nn.Parameter(D)
-        D._no_weight_decay = True  
+        D._no_weight_decay = True
         return D
 
     def forward_core(self, x: torch.Tensor, prompt: torch.Tensor) -> torch.Tensor:
@@ -485,7 +483,10 @@ class Selective_Scan(nn.Module):
         As = -torch.exp(self.A_logs.float()).view(-1, self.d_state)
         dt_projs_bias = self.dt_projs_bias.float().view(-1)
 
-        out_y = self.selective_scan(
+        # State dictionaries can be inspected on a CPU-only host.
+        from mamba_ssm.ops.selective_scan_interface import selective_scan_fn
+
+        out_y = selective_scan_fn(
             xs,
             dts,
             As,
@@ -507,8 +508,6 @@ class Selective_Scan(nn.Module):
         return y.permute(0, 2, 1).contiguous()  # (B, L, hidden)
 
 
-# -----------------------------------------------------------------------------
-# -----------------------------------------------------------------------------
 class CMIC_block(nn.Module):
     def __init__(
         self,
@@ -676,7 +675,7 @@ class CMIC_stage(nn.Module):
         )
 
     def forward(self, x: torch.Tensor, x_size: Tuple[int, int], draw: bool = False) -> torch.Tensor:
-        x = x.flatten(2).transpose(1, 2)  # (B, HW, C)
-        x = self.residual_group(x, x_size,)
+        x = self.patch_embed(x)
+        x = self.residual_group(x, x_size, draw=draw)
         return self.patch_unembed(x, x_size)
 

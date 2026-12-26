@@ -1,17 +1,13 @@
 from torch import nn
 import torch.nn.functional as F
 import torch
-from itertools import accumulate
-from typing import Any, Dict, List, Mapping, Optional, Tuple
 from torch import Tensor
 
-from compressai.layers import (
-    CheckerboardMaskedConv2d,
-)
-from compressai.latent_codecs import (
-    ChannelGroupsLatentCodec,
-    CheckerboardLatentCodec,
-)
+from compressai.layers import CheckerboardMaskedConv2d
+from compressai.latent_codecs import CheckerboardLatentCodec
+
+from .pywave import DWT_2D, IDWT_2D
+
 
 class LayerNormFunction(torch.autograd.Function):
 
@@ -31,7 +27,7 @@ class LayerNormFunction(torch.autograd.Function):
         eps = ctx.eps
 
         N, C, H, W = grad_output.size()
-        y, var, weight = ctx.saved_variables
+        y, var, weight = ctx.saved_tensors
         g = grad_output * weight.view(1, C, 1, 1)
         mean_g = g.mean(dim=1, keepdim=True)
 
@@ -39,6 +35,7 @@ class LayerNormFunction(torch.autograd.Function):
         gx = 1. / torch.sqrt(var + eps) * (g - y * mean_gy - mean_g)
         return gx, (grad_output * y).sum(dim=3).sum(dim=2).sum(dim=0), grad_output.sum(dim=3).sum(dim=2).sum(
             dim=0), None
+
 
 class LayerNorm2d(nn.Module):
 
@@ -52,17 +49,6 @@ class LayerNorm2d(nn.Module):
         return LayerNormFunction.apply(x, self.weight, self.bias, self.eps)
 
 
-
-
-
-############################################################
-############################################################
-###                Transform                             ###
-###                  Utils                               ###
-############################################################
-############################################################
-
-
 class GatedFFN(nn.Module):
     def __init__(self, channels, expansion_factor=4):
         super(GatedFFN, self).__init__()
@@ -72,15 +58,14 @@ class GatedFFN(nn.Module):
 
     def forward(self, x):
         x1, x2 = self.project_in(x).chunk(2, dim=1)
-        x = self.project_out(F.gelu(x1) * x2)
-        return x
+        gate = F.gelu(x1)
+        return self.project_out(gate * x2 if torch.is_grad_enabled() else gate.mul_(x2))
 
 
 class Param_Gated(nn.Module):
     def __init__(self,
                  dim, dim_out, expansion_factor=4, **layer_kwargs):
         super().__init__()
-        layer_scale = 1e-5
         self.norm2 = LayerNorm2d(dim_out)
         self.mixer = nn.Conv2d(dim, dim_out, kernel_size=1, stride=1)
         self.mlp = GatedFFN(dim_out, expansion_factor=expansion_factor)
@@ -121,7 +106,6 @@ class GatedTransformCNN(nn.Module):
     def __init__(self,
                  dim, dim_out, expansion_factor=4, **layer_kwargs):
         super().__init__()
-        layer_scale = 1e-5
         self.norm2 = LayerNorm2d(dim_out)
         self.mixer = DepthConv_kernel5(dim, dim_out)
         self.mlp = GatedFFN(dim_out, expansion_factor=expansion_factor)
@@ -130,13 +114,6 @@ class GatedTransformCNN(nn.Module):
         x = self.mixer(x)
         x = x + self.mlp(self.norm2(x))
         return x
-
-############################################################
-############################################################
-###                Entropy                               ###
-###                Utils                                 ###
-############################################################
-############################################################
 
 
 class Param_Agg_Mask(nn.Module):
@@ -164,6 +141,7 @@ class Param_Agg_Mask(nn.Module):
 
         return out + identity
 
+
 class Param_Agg_Block(nn.Module):
     def __init__(self,
                  dim, dim_out, expansion_factor=4, **layer_kwargs):
@@ -174,19 +152,15 @@ class Param_Agg_Block(nn.Module):
 
     def forward(self, x):
         x = self.mixer(x)
-        x = x + self.mlp( self.norm2(x))
+        x = x + self.mlp(self.norm2(x))
         return x
-
-
-
-
-
 
 
 class Param_Agg_Block_double(nn.Module):
     def __init__(self,
                  dim, dim_out, expansion_factor=4, **layer_kwargs):
         super().__init__()
+        self.out_channels = dim_out
         self.ly1 = Param_Agg_Block(dim, dim)
         self.ly2 = Param_Agg_Block(dim, dim_out)
 
@@ -199,27 +173,12 @@ class Param_Agg_Block_double(nn.Module):
 class FixedCheckerboardLatentCodec(CheckerboardLatentCodec):
     @torch.no_grad()
     def _y_ctx_zero(self, y: torch.Tensor) -> torch.Tensor:
-        with torch.no_grad():
-            y_ctx = self.context_prediction(y.detach().clone())
-        return y.new_zeros(y_ctx.shape)
+        # CMIC predicts two context channels per latent channel.
+        if isinstance(self.context_prediction, Param_Agg_Block_double):
+            return y.new_zeros(y.shape[0], self.context_prediction.out_channels, *y.shape[2:])
+        return y.new_zeros(self.context_prediction(y.detach().clone()).shape)
 
 
-
-
-
-
-
-
-
-############################################################
-############################################################
-###                accelerate                            ###
-###                Utils                                 ###
-############################################################
-############################################################
-
-
-from .pywave import DWT_2D, IDWT_2D
 class OLP(nn.Module):
     """Orthogonal Linear Projection.
 
@@ -239,7 +198,7 @@ class OLP(nn.Module):
     def loss(self) -> Tensor:
         W = self.linear.weight
         gram = W @ W.t() if self.in_dim > self.out_dim else W.t() @ W
-        return F.mse_loss(gram, self.identity_matrix.to(gram.device))
+        return F.mse_loss(gram, self.identity_matrix)
 
     def forward(self, x: Tensor) -> Tensor:
         return self.linear(x)

@@ -84,6 +84,8 @@ def get_padding_size(height, width, p=128):
 def pad_image(x, p=128):
     _, _, h, w = x.shape
     padding_l, padding_r, padding_t, padding_b = get_padding_size(h, w, p)
+    if not any((padding_l, padding_r, padding_t, padding_b)):
+        return x, (0, 0, 0, 0)
     x_padded = F.pad(
         x,
         (padding_l, padding_r, padding_t, padding_b),
@@ -94,7 +96,7 @@ def pad_image(x, p=128):
 
 def crop_image(x, padding):
     padding_l, padding_r, padding_t, padding_b = padding
-    return F.pad(x, (-padding_l, -padding_r, -padding_t, -padding_b))
+    return x[..., padding_t:x.size(-2) - padding_b, padding_l:x.size(-1) - padding_r]
 
 
 def psnr(x, x_hat):
@@ -123,7 +125,7 @@ def count_bytes_in_strings(strings):
 
 
 def load_state_dict_from_checkpoint(checkpoint_path, device):
-    checkpoint = torch.load(checkpoint_path, map_location=device)
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
 
     if isinstance(checkpoint, dict):
         if "state_dict" in checkpoint:
@@ -147,7 +149,7 @@ def evaluate_forward(model, dataloader, device, pad_multiple):
     avg_bpp = AverageMeter()
 
     for x, path in tqdm(dataloader, desc="Forward", leave=False):
-        x = x.to(device)
+        x = x.to(device, non_blocking=True)
 
         x_padded, padding = pad_image(x, p=pad_multiple)
         out = model(x_padded)
@@ -171,7 +173,7 @@ def evaluate_compress(model, dataloader, device, pad_multiple):
     avg_bpp = AverageMeter()
 
     for x, path in tqdm(dataloader, desc="Compress", leave=False):
-        x = x.to(device)
+        x = x.to(device, non_blocking=True)
 
         x_padded, padding = pad_image(x, p=pad_multiple)
         enc = model.compress(x_padded)
@@ -207,6 +209,7 @@ def main():
         shuffle=False,
         num_workers=args.num_workers,
         pin_memory=(device.type == "cuda"),
+        persistent_workers=args.num_workers > 0,
     )
 
     checkpoint_list = args.checkpoint
@@ -220,10 +223,11 @@ def main():
     for ckpt_path in tqdm(checkpoint_list, desc="Checkpoints"):
         print(f"\nLoading checkpoint: {ckpt_path}")
 
-        model = CMIC_AuxT().to(device)
-
-        state_dict = load_state_dict_from_checkpoint(ckpt_path, device)
+        model = CMIC_AuxT()
+        state_dict = load_state_dict_from_checkpoint(ckpt_path, "cpu")
         model.load_state_dict(state_dict, strict=True)
+        del state_dict
+        model.to(device)
         model.update()
         model.eval()
 
@@ -251,8 +255,7 @@ def main():
         print(f"Forward  : BPP = {forward_bpp:.6f}, PSNR = {forward_psnr:.4f}")
         print(f"Compress : BPP = {actual_bpp:.6f}, PSNR = {actual_psnr:.4f}")
 
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
+        del model
 
     print("\n========== Final Results ==========")
     print("checkpoint_list =", checkpoint_list)
