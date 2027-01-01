@@ -37,7 +37,7 @@ Quantitative comparisons.
 ## Testing
 
 ``` 
-python test_cmic.py   --checkpoint 0.05checkpoint_best.pth.tar 0.025checkpoint_best.pth.tar 0.013checkpoint_best.pth.tar  --image_dir xx/kodak
+python test_cmic.py --checkpoint 0.05checkpoint.pth.tar 0.025checkpoint.pth.tar 0.013checkpoint.pth.tar --image_dir xx/kodak
 
 # --checkpoint: one or more checkpoint paths
 ```
@@ -52,18 +52,7 @@ This repository provides the implementation and checkpoints of the accelerated v
 
 **This is an initial release, and more updates will follow.**
 
-
-| Lambda | Metric | BaiduNetdisk                                                 | GoogleDrive                                                  |
-| ------ | ------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| 0.05   | MSE    | [BaiduNetdisk (code: t8es)](https://pan.baidu.com/s/182bqgy8D-Af5QzkyEAKxRg?pwd=t8es) | [GoogleDrive](https://drive.google.com/file/d/1gIU2EPNXw8GeZKDWUJvRoMDBQKirfXY7/view?usp=share_link) |
-| 0.025  | MSE    | [BaiduNetdisk (code: esq6)](https://pan.baidu.com/s/1eHWtpI1cDsJNkRgrEy_AsQ?pwd=esq6) | [GoogleDrive](https://drive.google.com/file/d/14W8Fh4LH2lr7nxlv4S62kfJ9wCcNxWgE/view?usp=share_link) |
-| 0.013  | MSE    | [BaiduNetdisk (code: d8rb)](https://pan.baidu.com/s/15KiHKJDqYBhu7YwYMi933w?pwd=d8rb) | [GoogleDrive](https://drive.google.com/file/d/1QVYTl5V9W5gwIfhYIryNAkOPVL7ZcA5Z/view?usp=share_link) |
-| 0.0067 | MSE    | [BaiduNetdisk (code: sqkd)](https://pan.baidu.com/s/1HjkVibT2Xmdk8NlSSaQeYw?pwd=sqkd) | [GoogleDrive](https://drive.google.com/file/d/1F0CfDHWjBqRiADmWtFU6wECaMual8liq/view?usp=share_link) |
-| 0.0035 | MSE    | [BaiduNetdisk (code: 6j8n)](https://pan.baidu.com/s/1e2RpEV7_dOgPEcOl4TGk7g?pwd=6j8n) | [GoogleDrive](https://drive.google.com/file/d/1hX1Ww9Bzo6HTXiRbYq5P_gRPiIYRVyEm/view?usp=share_link) |
-| 0.0025 | MSE    | [BaiduNetdisk (code: tqzx)](https://pan.baidu.com/s/1JIRj8y_it-6p7lepMtBdvw?pwd=tqzx) | [GoogleDrive](https://drive.google.com/file/d/1NZJDb5-jya2gQ5G1UFUPgKTpsL3fxs9i/view?usp=share_link) |
-| 0.0017 | MSE    | [BaiduNetdisk (code: 9257)](https://pan.baidu.com/s/1r_Cm8S5GuL72mR41rNVG3w?pwd=9257) | [GoogleDrive](https://drive.google.com/file/d/1Mz4y8nZoRcS6EbtjT8nkGeF_SSW6QNH4/view?usp=share_link) |
-
-
+Download the MSE checkpoints from [Hugging Face](https://huggingface.co/yuUnuo/CMIC/) for λ = 0.05, 0.025, 0.013, 0.0067, 0.0035, 0.0025, and 0.0017.
 
 ## R-D data
 
