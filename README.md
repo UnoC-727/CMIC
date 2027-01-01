@@ -1,5 +1,10 @@
 # ICLR2026-Content-Aware Mamba for Learned Image Compression
 
+> **Model update**<br>
+> We’ve optimized the CMIC model code for faster training and inference with lower GPU memory usage.
+>
+> **All seven MSE checkpoints have moved to [Hugging Face](https://huggingface.co/yuUnuo/CMIC/).**<br>
+> λ = 0.05, 0.025, 0.013, 0.0067, 0.0035, 0.0025, and 0.0017.
 
 <a href="./assets/logo.png"><img src="./assets/readme/logo.webp" alt="CMIC" width="100%"></a>
 
@@ -49,10 +54,6 @@ python test_cmic.py --checkpoint 0.05checkpoint.pth.tar 0.025checkpoint.pth.tar 
 ## Pretrained Model
 
 This repository provides the implementation and checkpoints of the accelerated version CMIC_AuxT, which is trained with the acceleration strategy of [AuxT](https://github.com/qingshi9974/auxt).
-
-**This is an initial release, and more updates will follow.**
-
-Download the MSE checkpoints from [Hugging Face](https://huggingface.co/yuUnuo/CMIC/) for λ = 0.05, 0.025, 0.013, 0.0067, 0.0035, 0.0025, and 0.0017.
 
 ## R-D data
 
